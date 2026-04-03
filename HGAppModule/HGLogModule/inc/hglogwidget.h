@@ -36,6 +36,7 @@ private slots:
 private:
     void fnReadDB(const std::string &tableName);
     int getTableNameIndex(const std::string& dbName);
+    void displaySearchResults(int pageIndex);
 
 private:
     QLabel* m_pageLabel;
@@ -54,6 +55,11 @@ private:
     std::map<std::string, int> m_logContentMap;
     int m_curDisplayIndex;
     std::vector<std::string> m_auditLogTableNames;
+    
+    bool m_isSearching;
+    std::vector<std::map<std::string,std::string>> m_searchResults;
+    int m_searchPageIndex;
+    static const int PAGE_SIZE = 50;
 };
 
 #endif // HGLOGWIDGET_H
