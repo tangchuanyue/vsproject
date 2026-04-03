@@ -1,5 +1,6 @@
 #include "hglogwidget.h"
 #include <QHeaderView>
+#include <QColor>
 #include "common.h"
 #include <fstream>
 #include <algorithm>
@@ -8,7 +9,9 @@
 
 HGLogWidget::HGLogWidget(std::string lang,QWidget *parent) : QWidget(parent),
 m_lang(lang),
-m_curDisplayIndex(-1)
+m_curDisplayIndex(-1),
+m_isSearching(false),
+m_searchPageIndex(0)
 {
     RWDb::writeAuditTrailLog(loadTranslation(m_lang,"Enter")+loadTranslation(m_lang,"Log"));
     m_auditLogTableNames = RWDb::getAllAuditLogTables();
@@ -30,7 +33,7 @@ m_curDisplayIndex(-1)
     m_manipulateLayout=new QGridLayout();
 
     // m_exportLabel=new HGQLabel(false,getPath("/resources/V1/@1xiconPark-export 1.png"));
-    m_pageLabel=new QLabel("第"+QString::number(m_curDisplayIndex)+"页");
+    m_pageLabel=new QLabel("第1页");
     m_saveLabel=new HGQLabel(false,getPath("/resources/V1/@1xmb-save 1.png")); 
     m_nextLabel=new HGQLabel(false,getPath("/resources/V1/@1xze-arrow 1.png")); 
     m_preLabel=new HGQLabel(false,getPath("/resources/V1/@1xze-arrow-left 1.png")); 
@@ -84,26 +87,45 @@ HGLogWidget::~HGLogWidget()
     
 }
 void HGLogWidget::slotNext(){
-    if (m_curDisplayIndex < 0) return;
-    if (m_curDisplayIndex < int(m_auditLogTableNames.size())-1) m_curDisplayIndex++;
-    else {
-        QMessageBox::warning(this, QString::fromStdString(HG_DEVICE_NAME),
-                         "已经是最后一页");
-        m_curDisplayIndex=m_auditLogTableNames.size()-1;
+    if (m_isSearching) {
+        int totalPages = (m_searchResults.size() + PAGE_SIZE - 1) / PAGE_SIZE;
+        if (m_searchPageIndex < totalPages - 1) {
+            m_searchPageIndex++;
+            displaySearchResults(m_searchPageIndex);
+        } else {
+            QMessageBox::warning(this, QString::fromStdString(HG_DEVICE_NAME), "已经是最后一页");
+        }
+    } else {
+        if (m_curDisplayIndex < 0) return;
+        if (m_curDisplayIndex < int(m_auditLogTableNames.size())-1) m_curDisplayIndex++;
+        else {
+            QMessageBox::warning(this, QString::fromStdString(HG_DEVICE_NAME),
+                             "已经是最后一页");
+            m_curDisplayIndex=m_auditLogTableNames.size()-1;
+        }
+        std::string dbName=m_auditLogTableNames[m_curDisplayIndex];
+        fnReadDB(dbName);
     }
-    std::string dbName=m_auditLogTableNames[m_curDisplayIndex];
-    fnReadDB(dbName);
 }
 void HGLogWidget::slotPre(){
-    if (m_curDisplayIndex < 0) {
-        QMessageBox::warning(this, QString::fromStdString(HG_DEVICE_NAME),
-                         "已经是第一页");
-        m_curDisplayIndex=0;
+    if (m_isSearching) {
+        if (m_searchPageIndex > 0) {
+            m_searchPageIndex--;
+            displaySearchResults(m_searchPageIndex);
+        } else {
+            QMessageBox::warning(this, QString::fromStdString(HG_DEVICE_NAME), "已经是第一页");
+        }
     } else {
-        m_curDisplayIndex--;
+        if (m_curDisplayIndex < 0) {
+            QMessageBox::warning(this, QString::fromStdString(HG_DEVICE_NAME),
+                             "已经是第一页");
+            m_curDisplayIndex=0;
+        } else {
+            m_curDisplayIndex--;
+        }
+        std::string dbName=m_auditLogTableNames[m_curDisplayIndex];
+        fnReadDB(dbName);
     }
-    std::string dbName=m_auditLogTableNames[m_curDisplayIndex];
-    fnReadDB(dbName);
 }
 int HGLogWidget::getTableNameIndex(const std::string &tableName){
     for (int i=0;i<int(m_auditLogTableNames.size());i++){
@@ -301,14 +323,99 @@ void HGLogWidget::slotTimeTo(QString text){
 }
 void HGLogWidget::slotSearch(){
     m_tableW->setRowCount(0);
-    fnReadDB(m_auditLogTableNames[m_curDisplayIndex]);
+    if (m_searchCondition.isInit()) {
+        m_isSearching = false;
+        fnReadDB(m_auditLogTableNames[m_curDisplayIndex]);
+    } else {
+        m_isSearching = true;
+        m_searchResults.clear();
+        m_searchPageIndex = 0;
+        
+        if (m_logTypeComboBox->currentIndex() == 0) {
+            HGExactTime emptyTime;
+            emptyTime.tm_year = 0;
+            emptyTime.tm_mon = 0;
+            emptyTime.tm_mday = 0;
+            
+            HGExactTime fromTime = emptyTime;
+            HGExactTime toTime = emptyTime;
+            
+            if (!(m_searchCondition.timeRangeFrom.empty())) {
+                fromTime = m_searchCondition.timeFrom;
+            }
+            if (!(m_searchCondition.timeRangeTo.empty())) {
+                toTime = m_searchCondition.timeTo;
+            }
+            
+            m_searchResults = RWDb::searchAuditTrailLogAllTables(m_searchCondition.key, fromTime, toTime);
+        } else {
+            std::vector<FileInfo> fileList;
+            HGGetFilesNoBytes("/app/log/",".log",fileList);
+            std::sort(fileList.begin(), fileList.end(), [](const FileInfo& a, const FileInfo& b) {
+                return a.createtime > b.createtime;
+            });
+            
+            for (const auto &fileInfo : fileList) {
+                int timepos = fileInfo.filename.find_last_of("/");
+                std::string filename = fileInfo.filename.substr(timepos + 1, fileInfo.filename.length() - timepos - 1);
+                timepos = filename.find_first_of("_");
+                std::string timestr = filename.substr(0, timepos);
+                HGExactTime testTimer = HGExactTime::currentTime();
+                testTimer.tm_year = atoi(timestr.substr(0, 4).c_str());
+                testTimer.tm_mon = atoi(timestr.substr(4, 2).c_str());
+                testTimer.tm_mday = atoi(timestr.substr(6, 2).c_str());
+                
+                bool timeMatch = true;
+                if (!(m_searchCondition.timeRangeFrom.empty())) {
+                    if (testTimer < m_searchCondition.timeFrom)
+                        timeMatch = false;
+                }
+                if (!(m_searchCondition.timeRangeTo.empty())) {
+                    if (testTimer > m_searchCondition.timeTo)
+                        timeMatch = false;
+                }
+                
+                if (!timeMatch) continue;
+                
+                std::ifstream file(fileInfo.filename);
+                if (!file.is_open()) continue;
+                
+                std::string line;
+                while (std::getline(file, line)) {
+                    bool keywordMatch = true;
+                    if (m_searchCondition.key.length() > 0) {
+                        if (line.find(m_searchCondition.key) == std::string::npos &&
+                            GlobalSingleton::instance().getSystemInfo("loginName").find(m_searchCondition.key) == std::string::npos) {
+                            continue;
+                        }
+                    }
+                    
+                    int pos = line.find_first_of(">");
+                    std::map<std::string, std::string> log;
+                    log["Time"] = line.substr(0, pos - 1);
+                    log["LogContent"] = line.substr(pos + 1, line.length() - pos - 1);
+                    log["Operator"] = GlobalSingleton::instance().getSystemInfo("loginName");
+                    m_searchResults.push_back(log);
+                }
+                file.close();
+            }
+        }
+        displaySearchResults(0);
+    }
 }
 void HGLogWidget::slotClearSearch(){ 
     m_searchCondition.Clear();
+    m_isSearching = false;
+    m_searchResults.clear();
     fnReadDB(m_auditLogTableNames[m_curDisplayIndex]);
 }
 void HGLogWidget::slotSaveSearchLog(){
-    if (m_tableW->rowCount()==0){
+    if (m_isSearching && m_searchResults.empty()) {
+        QMessageBox::warning(this, QString::fromStdString(HG_DEVICE_NAME),
+                             QString::fromStdString(loadTranslation(m_lang,"NoData")));
+        return;
+    }
+    if (!m_isSearching && m_tableW->rowCount() == 0) {
         QMessageBox::warning(this, QString::fromStdString(HG_DEVICE_NAME),
                              QString::fromStdString(loadTranslation(m_lang,"NoData")));
         return;
@@ -329,27 +436,31 @@ void HGLogWidget::slotSaveSearchLog(){
     connect(saveCombox,&QComboBox::currentTextChanged,[&](QString text){
         if (text=="txt"){
             logsavetype=SAVE_TEXT;
-            // saveLabel->setText(QString::fromStdString(loadTranslation(m_lang,"LogSaveName")));
         }else if (text=="csv"){
             logsavetype=SAVE_CSV;
         } else{
             logsavetype=SAVE_PDF;
-            // saveLabel->setText(QString::fromStdString(loadTranslation(m_lang,"LogSaveName")));
         }
     });
     QPushButton *okBtn=new QPushButton(QString::fromStdString(loadTranslation(m_lang,"Ok")));
     QPushButton *cancelBtn=new QPushButton(QString::fromStdString(loadTranslation(m_lang,"Cancel")));
     connect(okBtn,&QPushButton::clicked,[&](){
         std::vector<std::map<std::string,std::string>> logList;
-        for (int i=0;i<m_tableW->rowCount();i++){
-            std::map<std::string,std::string> log;
-            for (int j=0;j<m_tableW->columnCount();j++){
-                std::string key=m_tableW->horizontalHeaderItem(j)->text().toStdString();
-                if (m_tableW->item(i,j)==nullptr) continue;
-                log[key]=m_tableW->item(i,j)->text().toStdString();
+        
+        if (m_isSearching) {
+            logList = m_searchResults;
+        } else {
+            for (int i=0;i<m_tableW->rowCount();i++){
+                std::map<std::string,std::string> log;
+                for (int j=0;j<m_tableW->columnCount();j++){
+                    std::string key=m_tableW->horizontalHeaderItem(j)->text().toStdString();
+                    if (m_tableW->item(i,j)==nullptr) continue;
+                    log[key]=m_tableW->item(i,j)->text().toStdString();
+                }
+                logList.push_back(log);
             }
-            logList.push_back(log);
         }
+        
         std::string outlogPath=FileConfig::getDirPath()+"/outlog/";
         HGMkDir(outlogPath);
         HGExactTime curTime = HGExactTime::currentTime();
@@ -387,4 +498,44 @@ void HGLogWidget::slotSaveSearchLog(){
     layout->addWidget(cancelBtn,1,1);
     dialog.setLayout(layout);
     dialog.exec();
+}
+
+void HGLogWidget::displaySearchResults(int pageIndex){
+    m_tableW->setRowCount(0);
+    m_tableW->setUpdatesEnabled(false);
+    
+    int startIndex = pageIndex * PAGE_SIZE;
+    int endIndex = std::min(startIndex + PAGE_SIZE, int(m_searchResults.size()));
+    int totalPages = (m_searchResults.size() + PAGE_SIZE - 1) / PAGE_SIZE;
+    
+    m_pageLabel->setText(QString("搜索结果 - 第%1/%2页，共%3条").arg(pageIndex + 1).arg(totalPages).arg(m_searchResults.size()));
+    
+    m_tableW->setRowCount(endIndex - startIndex);
+    QString keyword = QString::fromStdString(m_searchCondition.key);
+    
+    int displayIndex = 0;
+    for (int i = startIndex; i < endIndex; i++) {
+        const auto &log = m_searchResults[i];
+        for (const auto &info : log) {
+            int nameColIndex = m_logContentMap[info.first];
+            if (nameColIndex < 0 || nameColIndex >= m_tableW->columnCount())
+                continue;
+            
+            QString text = QString::fromStdString(info.second);
+            QTableWidgetItem *item = new QTableWidgetItem(text);
+            
+            if (!keyword.isEmpty()) {
+                int index = text.indexOf(keyword, 0, Qt::CaseInsensitive);
+                if (index != -1) {
+                    item->setBackground(QColor(255, 255, 0));
+                    item->setForeground(QColor(255, 0, 0));
+                }
+            }
+            
+            m_tableW->setItem(displayIndex, nameColIndex, item);
+        }
+        displayIndex++;
+    }
+    
+    m_tableW->setUpdatesEnabled(true);
 }

@@ -447,6 +447,49 @@ std::string RWDb::getMethodName(const std::string &flowName){
         }
         return logOpera.readRecord(readTableName, infoS);
     }
+
+    std::vector<std::map<std::string,std::string>> RWDb::searchAuditTrailLogAllTables(const std::string &keyword, const HGExactTime &timeFrom, const HGExactTime &timeTo){
+        std::vector<std::map<std::string,std::string>> allLogs;
+        std::vector<std::string> tableNames = getAllAuditLogTables();
+        
+        for (const auto &tableName : tableNames) {
+            std::string sql = "SELECT Operator, Time, LogContent FROM \"" + tableName + "\" WHERE 1=1";
+            
+            bool hasTimeCondition = false;
+            if (!(timeFrom.tm_year == 0 && timeFrom.tm_mon == 0 && timeFrom.tm_mday == 0)) {
+                char fromTimeStr[32];
+                sprintf(fromTimeStr, "%04d-%02d-%02d 00:00:00", timeFrom.tm_year, timeFrom.tm_mon, timeFrom.tm_mday);
+                sql += " AND Time >= '" + std::string(fromTimeStr) + "'";
+                hasTimeCondition = true;
+            }
+            if (!(timeTo.tm_year == 0 && timeTo.tm_mon == 0 && timeTo.tm_mday == 0)) {
+                char toTimeStr[32];
+                sprintf(toTimeStr, "%04d-%02d-%02d 23:59:59", timeTo.tm_year, timeTo.tm_mon, timeTo.tm_mday);
+                sql += " AND Time <= '" + std::string(toTimeStr) + "'";
+                hasTimeCondition = true;
+            }
+            
+            if (!keyword.empty()) {
+                std::string escapedKeyword = keyword;
+                size_t pos = 0;
+                while ((pos = escapedKeyword.find("'", pos)) != std::string::npos) {
+                    escapedKeyword.insert(pos, "'");
+                    pos += 2;
+                }
+                sql += " AND (Time LIKE '%" + escapedKeyword + "%' OR Operator LIKE '%" + escapedKeyword + "%' OR LogContent LIKE '%" + escapedKeyword + "%')";
+            }
+            
+            std::vector<std::map<std::string,std::string>> tableLogs;
+            logOpera.readData(sql, tableLogs);
+            
+            for (const auto &log : tableLogs) {
+                allLogs.push_back(log);
+            }
+        }
+        
+        std::reverse(allLogs.begin(), allLogs.end());
+        return allLogs;
+    }
     std::vector<std::map<std::string, std::string>> RWDb::readRecord(std::string dbName, std::map<std::string, std::string> &infoS)
     {
         return dbOpera.readRecord(dbName, infoS);
